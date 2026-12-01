@@ -17,11 +17,13 @@
 package lestrratGoJwx
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"github.com/lestrrat-go/jwx/jwk"
 	"github.com/lestrrat-go/jwx/jws"
 	"github.com/okta/okta-jwt-verifier-golang/adaptors"
 	"github.com/patrickmn/go-cache"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,7 +69,7 @@ func (lgj LestrratGoJwx) Decode(jwt string, jwkUri string) (interface{}, error) 
 		return nil, err
 	}
 
-	token, err := jws.VerifyWithJWKSet([]byte(jwt), jwkSet, nil)
+	token, err := jws.VerifyWithJWKSet([]byte(jwt), keysForKid(jwkSet, jwt), nil)
 
 	if err != nil {
 		return nil, err
@@ -79,4 +81,50 @@ func (lgj LestrratGoJwx) Decode(jwt string, jwkUri string) (interface{}, error) 
 
 	return claims, nil
 
+}
+
+func headerKid(jwt string) string {
+	i := strings.IndexByte(jwt, '.')
+	if i <= 0 {
+		return ""
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(jwt[:i], "="))
+	if err != nil {
+		return ""
+	}
+	var header struct {
+		Kid string `json:"kid"`
+	}
+	if json.Unmarshal(raw, &header) != nil {
+		return ""
+	}
+	return header.Kid
+}
+
+// keysForKid returns the set with the keys whose kid matches the token header
+// first, so a token is verified against its own key before the others. The
+// keys tried are the same as for the original set; only their order changes.
+func keysForKid(set *jwk.Set, jwt string) *jwk.Set {
+	if len(set.Keys) < 2 {
+		return set
+	}
+	kid := headerKid(jwt)
+	if kid == "" || set.Keys[0].KeyID() == kid {
+		return set
+	}
+	ordered := make([]jwk.Key, 0, len(set.Keys))
+	for _, k := range set.Keys {
+		if k.KeyID() == kid {
+			ordered = append(ordered, k)
+		}
+	}
+	if len(ordered) == 0 {
+		return set
+	}
+	for _, k := range set.Keys {
+		if k.KeyID() != kid {
+			ordered = append(ordered, k)
+		}
+	}
+	return &jwk.Set{Keys: ordered}
 }
